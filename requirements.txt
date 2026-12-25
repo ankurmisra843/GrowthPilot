@@ -1,0 +1,25 @@
+# GrowthPilot — base dependencies
+# Target runtime: CPython 3.12.x
+# Install with: python -m pip install -r requirements.txt
+
+# API backend and configuration
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.30,<1.0
+pydantic-settings>=2.5,<3.0
+
+# HTTP and website parsing
+httpx>=0.27,<1.0
+beautifulsoup4>=4.12,<5.0
+lxml>=5.0,<7.0
+
+# Database
+sqlalchemy>=2.0,<3.0
+
+# Optional hosted LLM access (OpenRouter-compatible API)
+openai>=1.50,<3.0
+
+# Configuration, retries, dashboard and data handling
+python-dotenv>=1.0,<2.0
+tenacity>=9.0,<10.0
+streamlit>=1.40,<2.0
+pandas>=2.2,<4.0

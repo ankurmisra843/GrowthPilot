@@ -1,0 +1,44 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from app.api.routes import router
+from app.core.config import Settings, get_settings
+from app.core.logging import configure_logging
+from app.database.session import (
+    create_database_engine,
+    create_session_factory,
+    init_database,
+)
+from app.providers.openrouter import OpenRouterProvider
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Create and configure the FastAPI application."""
+
+    app_settings = settings or get_settings()
+    configure_logging(app_settings.log_level)
+
+    engine = create_database_engine(app_settings.database_url)
+    session_factory = create_session_factory(engine)
+    openrouter_provider = OpenRouterProvider(app_settings)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        init_database(engine)
+        yield
+
+    application = FastAPI(
+        title=app_settings.app_name,
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+    application.state.settings = app_settings
+    application.state.session_factory = session_factory
+    application.state.openrouter_provider = openrouter_provider
+    application.include_router(router)
+    return application
+
+
+app = create_app()
