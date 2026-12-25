@@ -1,13 +1,13 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import DateTime, String
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import JSON, DateTime, Float, ForeignKey, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base
 
 
 class ResearchRecord(Base):
-    """A minimal persisted research record for the initial database schema."""
+    """A prospect and its current research status."""
 
     __tablename__ = "research_records"
 
@@ -24,3 +24,95 @@ class ResearchRecord(Base):
         default=lambda: datetime.now(UTC),
         onupdate=lambda: datetime.now(UTC),
     )
+
+    profile: Mapped["ResearchProfile | None"] = relationship(
+        back_populates="research_record",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
+    evidence: Mapped[list["EvidenceRecord"]] = relationship(
+        back_populates="research_record",
+        cascade="all, delete-orphan",
+    )
+
+
+class ResearchProfile(Base):
+    """Observed facts about a researched ecommerce store."""
+
+    __tablename__ = "research_profiles"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    research_record_id: Mapped[int] = mapped_column(
+        ForeignKey("research_records.id", ondelete="CASCADE"),
+        unique=True,
+        index=True,
+    )
+    store_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    website_url: Mapped[str] = mapped_column(String(2048))
+    canonical_domain: Mapped[str] = mapped_column(String(255), index=True)
+    market: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    platform: Mapped[str] = mapped_column(String(64), default="unknown")
+    platform_confidence: Mapped[float] = mapped_column(Float, default=0.0)
+    product_categories: Mapped[list[str]] = mapped_column(
+        JSON,
+        default=list,
+    )
+    approximate_catalogue_size: Mapped[int | None] = mapped_column(nullable=True)
+    currency: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    visible_pricing: Mapped[list[dict[str, object]]] = mapped_column(
+        JSON,
+        default=list,
+    )
+    shipping_information: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+    returns_information: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+    contact_page_url: Mapped[str | None] = mapped_column(
+        String(2048),
+        nullable=True,
+    )
+    about_page_url: Mapped[str | None] = mapped_column(
+        String(2048),
+        nullable=True,
+    )
+    public_email: Mapped[str | None] = mapped_column(
+        String(320),
+        nullable=True,
+    )
+    social_links: Mapped[list[str]] = mapped_column(JSON, default=list)
+    blog_presence: Mapped[bool] = mapped_column(default=False)
+    research_status: Mapped[str] = mapped_column(String(32), default="pending")
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_researched_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+    )
+
+    research_record: Mapped[ResearchRecord] = relationship(back_populates="profile")
+
+
+class EvidenceRecord(Base):
+    """A source-backed observation for one research field."""
+
+    __tablename__ = "research_evidence"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    research_record_id: Mapped[int] = mapped_column(
+        ForeignKey("research_records.id", ondelete="CASCADE"),
+        index=True,
+    )
+    field_name: Mapped[str] = mapped_column(String(64), index=True)
+    observed_value: Mapped[str] = mapped_column(Text)
+    source_url: Mapped[str] = mapped_column(String(2048))
+    observed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+    )
+    extraction_method: Mapped[str] = mapped_column(String(64))
+    confidence: Mapped[float] = mapped_column(Float, default=0.0)
+
+    research_record: Mapped[ResearchRecord] = relationship(back_populates="evidence")

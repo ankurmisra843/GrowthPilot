@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_model: str = "openai/gpt-4o-mini"
 
+    search_provider: Literal["disabled", "brave"] = "disabled"
+    search_api_key: SecretStr | None = None
+    search_base_url: str = "https://api.search.brave.com/res/v1/web/search"
+
     @field_validator("database_url")
     @classmethod
     def validate_database_url(cls, value: str) -> str:
@@ -50,7 +54,7 @@ class Settings(BaseSettings):
             return None
         return value
 
-    @field_validator("openrouter_base_url", "api_base_url")
+    @field_validator("openrouter_base_url", "api_base_url", "search_base_url")
     @classmethod
     def validate_http_url(cls, value: str) -> str:
         parsed = urlparse(value)
@@ -63,6 +67,14 @@ class Settings(BaseSettings):
         return bool(
             self.openrouter_api_key
             and self.openrouter_api_key.get_secret_value().strip()
+        )
+
+    @property
+    def search_enabled(self) -> bool:
+        return bool(
+            self.search_provider == "brave"
+            and self.search_api_key
+            and self.search_api_key.get_secret_value().strip()
         )
 
 

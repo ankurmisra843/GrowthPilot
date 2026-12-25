@@ -12,9 +12,16 @@ from app.database.session import (
     init_database,
 )
 from app.providers.openrouter import OpenRouterProvider
+from app.providers.search import create_search_provider
+from app.services.fetcher import HttpxFetcher
+from app.services.research import ResearchService
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    fetcher: object | None = None,
+    search_provider: object | None = None,
+) -> FastAPI:
     """Create and configure the FastAPI application."""
 
     app_settings = settings or get_settings()
@@ -23,6 +30,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     engine = create_database_engine(app_settings.database_url)
     session_factory = create_session_factory(engine)
     openrouter_provider = OpenRouterProvider(app_settings)
+    research_service = ResearchService(
+        session_factory,
+        fetcher or HttpxFetcher(),
+    )
+    configured_search_provider = search_provider or create_search_provider(app_settings)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -37,6 +49,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.settings = app_settings
     application.state.session_factory = session_factory
     application.state.openrouter_provider = openrouter_provider
+    application.state.research_service = research_service
+    application.state.search_provider = configured_search_provider
     application.include_router(router)
     return application
 
