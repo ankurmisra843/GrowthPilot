@@ -2,7 +2,7 @@ from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlparse
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -35,6 +35,18 @@ class Settings(BaseSettings):
     search_provider: Literal["disabled", "brave"] = "disabled"
     search_api_key: SecretStr | None = None
     search_base_url: str = "https://api.search.brave.com/res/v1/web/search"
+
+    score_confirmed_platform_points: int = Field(default=15, ge=0, le=100)
+    score_substantial_catalogue_points: int = Field(default=15, ge=0, le=100)
+    score_multiple_categories_points: int = Field(default=10, ge=0, le=100)
+    score_multiple_markets_points: int = Field(default=10, ge=0, le=100)
+    score_visible_marketing_points: int = Field(default=10, ge=0, le=100)
+    score_business_growth_points: int = Field(default=15, ge=0, le=100)
+    score_public_contact_points: int = Field(default=10, ge=0, le=100)
+    score_analytics_use_case_points: int = Field(default=15, ge=0, le=100)
+    score_substantial_catalogue_size: int = Field(default=100, ge=1)
+    score_multiple_category_count: int = Field(default=3, ge=1)
+    score_multiple_market_count: int = Field(default=2, ge=1)
 
     @field_validator("database_url")
     @classmethod
@@ -76,6 +88,22 @@ class Settings(BaseSettings):
             and self.search_api_key
             and self.search_api_key.get_secret_value().strip()
         )
+
+    @model_validator(mode="after")
+    def validate_score_weights(self) -> "Settings":
+        total = (
+            self.score_confirmed_platform_points
+            + self.score_substantial_catalogue_points
+            + self.score_multiple_categories_points
+            + self.score_multiple_markets_points
+            + self.score_visible_marketing_points
+            + self.score_business_growth_points
+            + self.score_public_contact_points
+            + self.score_analytics_use_case_points
+        )
+        if total != 100:
+            raise ValueError("Configured lead score weights must add up to 100")
+        return self
 
 
 @lru_cache

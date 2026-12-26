@@ -85,9 +85,10 @@ def extract_research_profile(
             0.9,
         )
 
-    market = _extract_market(soup)
+    markets = _extract_markets(soup)
+    market = markets[0] if markets else None
     if market:
-        add_evidence("market", market, "html_metadata", 0.85)
+        add_evidence("market", ", ".join(markets), "html_metadata", 0.85)
 
     platform, platform_confidence, platform_evidence = _extract_platform(
         html,
@@ -162,6 +163,51 @@ def extract_research_profile(
     if blog_presence:
         add_evidence("blog_presence", "true", "navigation_link", 0.85)
 
+    promotions = _extract_visible_promotions(soup)
+    if promotions:
+        add_evidence(
+            "promotions_visible",
+            ", ".join(promotions),
+            "visible_page_text",
+            0.75,
+        )
+
+    subscription = _extract_subscription_model(soup)
+    if subscription:
+        add_evidence(
+            "subscription_model_visible",
+            subscription,
+            "visible_page_text",
+            0.75,
+        )
+
+    advertising = _extract_advertising_signatures(html)
+    if advertising:
+        add_evidence(
+            "advertising_activity",
+            ", ".join(advertising),
+            "public_script_signature",
+            0.65,
+        )
+
+    complex_shipping = _extract_complex_shipping(soup)
+    if complex_shipping:
+        add_evidence(
+            "complex_shipping",
+            complex_shipping,
+            "visible_page_text",
+            0.65,
+        )
+
+    growth_challenge = _extract_growth_challenge(soup)
+    if growth_challenge:
+        add_evidence(
+            "growth_or_operational_challenge",
+            growth_challenge,
+            "visible_page_text",
+            0.65,
+        )
+
     return ResearchProfileData(
         store_name=store_name,
         website_url=source_url,
@@ -221,24 +267,30 @@ def _extract_store_name(soup: BeautifulSoup) -> str | None:
     return None
 
 
-def _extract_market(soup: BeautifulSoup) -> str | None:
+def _extract_markets(soup: BeautifulSoup) -> list[str]:
+    markets: list[str] = []
     for node in _json_ld_nodes(soup):
         address = node.get("address")
         if isinstance(address, dict):
             country = address.get("addressCountry")
             if isinstance(country, str) and country.strip():
-                return country.strip()
+                markets.append(country.strip())
+
+    for link in soup.select("link[hreflang]"):
+        value = str(link.get("hreflang", "")).strip()
+        if "-" in value:
+            markets.append(value.split("-", 1)[1].upper())
 
     locale = soup.select_one('meta[property="og:locale"]')
     if locale and locale.get("content"):
         value = str(locale["content"])
         if "_" in value:
-            return value.split("_", 1)[1].upper()
+            markets.append(value.split("_", 1)[1].upper())
 
     language = soup.html.get("lang") if soup.html else None
     if isinstance(language, str) and "-" in language:
-        return language.split("-", 1)[1].upper()
-    return None
+        markets.append(language.split("-", 1)[1].upper())
+    return _deduplicate(markets)
 
 
 def _extract_platform(
@@ -421,6 +473,85 @@ def _has_blog(soup: BeautifulSoup) -> bool:
         ):
             return True
     return False
+
+
+def _extract_visible_promotions(soup: BeautifulSoup) -> list[str]:
+    text = soup.get_text(" ", strip=True)
+    patterns = (
+        r"\b(?:sale|discount|coupon|promo(?:tion)?|special offer)\b",
+        r"\b\d+\s*%\s*(?:off|discount)\b",
+    )
+    matches = []
+    for pattern in patterns:
+        matches.extend(
+            match.group(0) for match in re.finditer(pattern, text, re.IGNORECASE)
+        )
+    return _deduplicate(matches)
+
+
+def _extract_subscription_model(soup: BeautifulSoup) -> str | None:
+    text = soup.get_text(" ", strip=True)
+    patterns = (
+        r"\bsubscribe\s*(?:&|and)?\s*save\b",
+        r"\bsubscription\b",
+        r"\brecurring purchase\b",
+        r"\bmonthly membership\b",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            return match.group(0)
+    return None
+
+
+def _extract_advertising_signatures(html: str) -> list[str]:
+    signatures = (
+        "googleads",
+        "googletagmanager",
+        "google-analytics",
+        "gtag(",
+        "fbq(",
+        "facebook pixel",
+        "adsbygoogle",
+        "doubleclick",
+        "pinterest tag",
+        "tiktok pixel",
+    )
+    text = html.lower()
+    return [signature for signature in signatures if signature in text]
+
+
+def _extract_complex_shipping(soup: BeautifulSoup) -> str | None:
+    text = soup.get_text(" ", strip=True)
+    patterns = (
+        r"\binternational shipping\b",
+        r"\bexpress shipping\b",
+        r"\bmultiple shipping\b",
+        r"\bfulfilment\b",
+        r"\bfulfillment\b",
+        r"\bshipping regions\b",
+        r"\bdelivery regions\b",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            return match.group(0)
+    return None
+
+
+def _extract_growth_challenge(soup: BeautifulSoup) -> str | None:
+    text = soup.get_text(" ", strip=True)
+    patterns = (
+        r"\b(?:rapid|fast|business)\s+growth\b",
+        r"\b(?:scaling|expansion)\s+(?:our|the)?\s*business\b",
+        r"\b(?:fulfilment|fulfillment|inventory|supply chain)\s+challenge\b",
+        r"\boperational challenge\b",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            return match.group(0)
+    return None
 
 
 def _deduplicate(values: list[str]) -> list[str]:

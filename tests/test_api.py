@@ -56,6 +56,11 @@ def test_create_and_research_endpoint_persists_profile() -> None:
     assert record["status"] == "complete"
     assert record["profile"]["platform"] == "Shopify"
     assert record["evidence"]
+    assert record["lead_score"]["status"] == "scored"
+    assert record["lead_score"]["base_score"] == 15
+    assert record["opportunity_report"]["generated_by"] == "deterministic_rules"
+    assert record["opportunity_report"]["ai_hypotheses"] == []
+    assert record["opportunity_indicators"] == []
     assert duplicate.json()["duplicate"] is True
     assert len(records.json()) == 1
 
@@ -105,3 +110,74 @@ def test_csv_style_import_creates_multiple_records() -> None:
     assert response.status_code == 200
     assert response.json()["created"] == 2
     assert response.json()["failed"] == 0
+
+
+def test_manual_score_adjustment_requires_explanation() -> None:
+    settings = Settings(
+        database_url="sqlite:///:memory:",
+        openrouter_api_key=None,
+    )
+    app = create_app(settings, fetcher=FakeFetcher())
+
+    with TestClient(app) as client:
+        created = client.post(
+            "/research",
+            json={"url": "https://example.com"},
+        )
+        record_id = created.json()["record"]["id"]
+        adjusted = client.post(
+            f"/research/{record_id}/adjust-score",
+            json={
+                "adjustment": 10,
+                "explanation": "Verified enterprise account evidence.",
+            },
+        )
+        invalid = client.post(
+            f"/research/{record_id}/adjust-score",
+            json={"adjustment": 10, "explanation": "bad"},
+        )
+
+    assert adjusted.status_code == 200
+    assert adjusted.json()["manual_adjustment"] == 10
+    assert adjusted.json()["manual_adjustment_explanation"]
+    assert invalid.status_code == 422
+
+
+def test_score_filter_and_sort_separate_insufficient_records() -> None:
+    settings = Settings(
+        database_url="sqlite:///:memory:",
+        openrouter_api_key=None,
+    )
+    app = create_app(settings, fetcher=FakeFetcher())
+
+    with TestClient(app) as client:
+        client.post(
+            "/research",
+            json={"url": "https://example.com"},
+        )
+        client.post(
+            "/research",
+            json={
+                "url": "https://example.org",
+                "research_now": False,
+            },
+        )
+        scored = client.get(
+            "/research",
+            params={
+                "qualification_status": "scored",
+                "sort_score": "desc",
+                "min_score": 10,
+            },
+        )
+        insufficient = client.get(
+            "/research",
+            params={"qualification_status": "insufficient_research"},
+        )
+
+    assert scored.status_code == 200
+    assert len(scored.json()) == 1
+    assert scored.json()[0]["lead_score"]["final_score"] == 15
+    assert insufficient.status_code == 200
+    assert len(insufficient.json()) == 1
+    assert insufficient.json()[0]["lead_score"]["status"] == ("insufficient_research")

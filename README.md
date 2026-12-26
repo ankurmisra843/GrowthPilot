@@ -55,6 +55,44 @@ The API endpoints include `POST /research`, `GET /research`,
 `POST /research/{id}/run`, `POST /research/import`, and
 `POST /research/discover`. The API documentation provides request schemas.
 
+## Phase 3 opportunity enrichment
+
+After a store is researched, GrowthPilot creates a deterministic analytics
+opportunity report. It records potential indicators with evidence URLs,
+timestamps, confidence, why the indicator might matter, and one of these
+classifications:
+
+- `verified_fact`
+- `reasonable_observation`
+- `ai_hypothesis`
+- `unknown`
+
+The report explicitly distinguishes verified facts, reasonable observations,
+unknown information, and any AI-generated hypotheses. The default report uses
+deterministic rules and creates no AI hypotheses. Optional OpenRouter
+configuration does not automatically send store content to a hosted model.
+
+Use `POST /research/{id}/enrich` to rebuild a report from persisted evidence.
+
+## Phase 4 lead qualification
+
+GrowthPilot automatically assigns a transparent rule-based score after
+research. The score stores every factor, points awarded, evidence field,
+evidence URL, and explanation. The default weights total 100 and are
+configurable through `SCORE_*` environment variables.
+
+The dashboard's **Lead scores** tab supports:
+
+- Filtering by researched or insufficient state
+- Minimum score filtering
+- Ascending or descending score sorting
+- Viewing individual score components
+- Manual adjustments with a required explanation
+
+The API exposes `POST /research/{id}/adjust-score`. A complete scored record
+can be adjusted; insufficiently researched records cannot receive a score.
+No LLM can modify a score automatically.
+
 Research is deterministic and does not require OpenRouter. Pages are fetched
 only after a user action, public-network URLs are checked before requests and
 redirects, and missing facts remain unknown.

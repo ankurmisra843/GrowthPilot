@@ -4,13 +4,22 @@ from datetime import UTC, datetime
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 
-from app.database.models import EvidenceRecord, ResearchProfile, ResearchRecord
+from app.database.models import (
+    EvidenceRecord,
+    LeadScore,
+    OpportunityIndicator,
+    OpportunityReport,
+    ResearchProfile,
+    ResearchRecord,
+)
+from app.services.enrichment import analyze_opportunities
 from app.services.extraction import (
     ResearchExtractionError,
     ResearchProfileData,
     extract_research_profile,
 )
 from app.services.fetcher import FetchResult, ResearchFetchError
+from app.services.scoring import LeadScoringService, ScoringWeights
 from app.services.url_normalization import (
     InvalidStoreUrlError,
     normalize_store_url,
@@ -19,6 +28,10 @@ from app.services.url_normalization import (
 
 class ResearchRecordNotFoundError(LookupError):
     """Raised when a research record does not exist."""
+
+
+class ResearchNotCompleteError(RuntimeError):
+    """Raised when opportunity analysis has no complete profile."""
 
 
 @dataclass(frozen=True)
@@ -45,9 +58,14 @@ class ResearchService:
         self,
         session_factory: sessionmaker[Session],
         fetcher: Fetcher,
+        scoring_service: LeadScoringService | None = None,
     ) -> None:
         self.session_factory = session_factory
         self.fetcher = fetcher
+        self.scoring_service = scoring_service or LeadScoringService(
+            session_factory,
+            ScoringWeights(),
+        )
 
     def create(
         self,
@@ -62,6 +80,11 @@ class ResearchService:
                 .options(
                     selectinload(ResearchRecord.profile),
                     selectinload(ResearchRecord.evidence),
+                    selectinload(ResearchRecord.opportunity_indicators),
+                    selectinload(ResearchRecord.opportunity_report),
+                    selectinload(ResearchRecord.lead_score).selectinload(
+                        LeadScore.components
+                    ),
                 )
             )
             if record:
@@ -80,18 +103,36 @@ class ResearchService:
                 .options(
                     selectinload(ResearchRecord.profile),
                     selectinload(ResearchRecord.evidence),
+                    selectinload(ResearchRecord.opportunity_indicators),
+                    selectinload(ResearchRecord.opportunity_report),
+                    selectinload(ResearchRecord.lead_score).selectinload(
+                        LeadScore.components
+                    ),
                 )
             )
             if created is None:
                 raise ResearchRecordNotFoundError(
                     "Created research record could not be reloaded"
                 )
-            return created, False
+            record_id = created.id
+
+        self.scoring_service.score_record(record_id)
+        return self.get_record(record_id), False
 
     def research(self, record_id: int) -> ResearchRecord:
         with self.session_factory() as session:
             record = self._get_record(session, record_id)
             record.status = "pending"
+            session.execute(
+                delete(OpportunityIndicator).where(
+                    OpportunityIndicator.research_record_id == record.id
+                )
+            )
+            session.execute(
+                delete(OpportunityReport).where(
+                    OpportunityReport.research_record_id == record.id
+                )
+            )
             profile = record.profile
             if profile is None:
                 profile = ResearchProfile(
@@ -105,6 +146,7 @@ class ResearchService:
             profile.error_message = None
             profile.last_researched_at = datetime.now(UTC)
             session.commit()
+        self.scoring_service.score_record(record.id)
 
         try:
             fetched = self.fetcher.fetch(f"https://{record.canonical_domain}")
@@ -118,7 +160,13 @@ class ResearchService:
 
         return self._persist_profile(record.id, extracted)
 
-    def list_records(self) -> list[ResearchRecord]:
+    def list_records(
+        self,
+        *,
+        min_score: int | None = None,
+        qualification_status: str = "all",
+        sort_score: str = "none",
+    ) -> list[ResearchRecord]:
         with self.session_factory() as session:
             records = session.scalars(
                 select(ResearchRecord)
@@ -126,13 +174,96 @@ class ResearchService:
                 .options(
                     selectinload(ResearchRecord.profile),
                     selectinload(ResearchRecord.evidence),
+                    selectinload(ResearchRecord.opportunity_indicators),
+                    selectinload(ResearchRecord.opportunity_report),
+                    selectinload(ResearchRecord.lead_score).selectinload(
+                        LeadScore.components
+                    ),
                 )
             ).all()
-            return list(records)
+            filtered = list(records)
+            if qualification_status != "all":
+                filtered = [
+                    record
+                    for record in filtered
+                    if (
+                        record.lead_score.status
+                        if record.lead_score is not None
+                        else "insufficient_research"
+                    )
+                    == qualification_status
+                ]
+            if min_score is not None:
+                filtered = [
+                    record
+                    for record in filtered
+                    if record.lead_score is not None
+                    and record.lead_score.status == "scored"
+                    and record.lead_score.final_score is not None
+                    and record.lead_score.final_score >= min_score
+                ]
+            if sort_score != "none":
+                scored = [
+                    record
+                    for record in filtered
+                    if record.lead_score is not None
+                    and record.lead_score.status == "scored"
+                    and record.lead_score.final_score is not None
+                ]
+                insufficient = [
+                    record
+                    for record in filtered
+                    if record.lead_score is None or record.lead_score.status != "scored"
+                ]
+                scored.sort(
+                    key=lambda record: record.lead_score.final_score,
+                    reverse=sort_score == "desc",
+                )
+                return scored + insufficient
+            return filtered
 
     def get_record(self, record_id: int) -> ResearchRecord:
         with self.session_factory() as session:
             return self._get_record(session, record_id)
+
+    def enrich(self, record_id: int) -> ResearchRecord:
+        """Rebuild deterministic opportunity analysis from persisted evidence."""
+
+        with self.session_factory() as session:
+            record = self._get_record(session, record_id)
+            if record.profile is None or record.status != "complete":
+                raise ResearchNotCompleteError(
+                    "A complete research profile is required for enrichment"
+                )
+            profile = record.profile
+            evidence = list(record.evidence)
+            self._replace_opportunity_analysis(
+                session,
+                record.id,
+                profile,
+                evidence,
+            )
+            session.commit()
+            session.expire_all()
+            self.scoring_service.score_record(record.id)
+            reloaded = session.scalar(
+                select(ResearchRecord)
+                .where(ResearchRecord.id == record.id)
+                .options(
+                    selectinload(ResearchRecord.profile),
+                    selectinload(ResearchRecord.evidence),
+                    selectinload(ResearchRecord.opportunity_indicators),
+                    selectinload(ResearchRecord.opportunity_report),
+                    selectinload(ResearchRecord.lead_score).selectinload(
+                        LeadScore.components
+                    ),
+                )
+            )
+            if reloaded is None:
+                raise ResearchRecordNotFoundError(
+                    "Enriched record could not be reloaded"
+                )
+            return reloaded
 
     def import_prospects(
         self,
@@ -181,6 +312,11 @@ class ResearchService:
             .options(
                 selectinload(ResearchRecord.profile),
                 selectinload(ResearchRecord.evidence),
+                selectinload(ResearchRecord.opportunity_indicators),
+                selectinload(ResearchRecord.opportunity_report),
+                selectinload(ResearchRecord.lead_score).selectinload(
+                    LeadScore.components
+                ),
             )
         )
         if record is None:
@@ -204,6 +340,9 @@ class ResearchService:
                 .options(
                     selectinload(ResearchRecord.profile),
                     selectinload(ResearchRecord.evidence),
+                    selectinload(ResearchRecord.lead_score).selectinload(
+                        LeadScore.components
+                    ),
                 )
             )
             if reloaded is None:
@@ -255,22 +394,32 @@ class ResearchService:
                 )
             )
             session.flush()
+            evidence: list[EvidenceRecord] = []
             for item in extracted.evidence:
-                session.add(
-                    EvidenceRecord(
-                        research_record_id=record.id,
-                        field_name=item.field_name,
-                        observed_value=item.observed_value,
-                        source_url=item.source_url,
-                        extraction_method=item.extraction_method,
-                        confidence=item.confidence,
-                    )
+                evidence_record = EvidenceRecord(
+                    research_record_id=record.id,
+                    field_name=item.field_name,
+                    observed_value=item.observed_value,
+                    source_url=item.source_url,
+                    extraction_method=item.extraction_method,
+                    confidence=item.confidence,
                 )
+                session.add(evidence_record)
+                evidence.append(evidence_record)
+
+            session.flush()
+            self._replace_opportunity_analysis(
+                session,
+                record.id,
+                profile,
+                evidence,
+            )
 
             record.status = "complete"
             if extracted.store_name:
                 record.name = extracted.store_name
             session.commit()
+            self.scoring_service.score_record(record.id)
             session.expire_all()
             reloaded = session.scalar(
                 select(ResearchRecord)
@@ -278,6 +427,11 @@ class ResearchService:
                 .options(
                     selectinload(ResearchRecord.profile),
                     selectinload(ResearchRecord.evidence),
+                    selectinload(ResearchRecord.opportunity_indicators),
+                    selectinload(ResearchRecord.opportunity_report),
+                    selectinload(ResearchRecord.lead_score).selectinload(
+                        LeadScore.components
+                    ),
                 )
             )
             if reloaded is None:
@@ -285,3 +439,49 @@ class ResearchService:
                     "Researched record could not be reloaded"
                 )
             return reloaded
+
+    def _replace_opportunity_analysis(
+        self,
+        session: Session,
+        record_id: int,
+        profile: ResearchProfile,
+        evidence: list[EvidenceRecord],
+    ) -> None:
+        session.execute(
+            delete(OpportunityIndicator).where(
+                OpportunityIndicator.research_record_id == record_id
+            )
+        )
+        session.execute(
+            delete(OpportunityReport).where(
+                OpportunityReport.research_record_id == record_id
+            )
+        )
+        session.flush()
+
+        indicators, report = analyze_opportunities(profile, evidence)
+        for item in indicators:
+            session.add(
+                OpportunityIndicator(
+                    research_record_id=record_id,
+                    indicator_type=item.indicator_type,
+                    observation=item.observation,
+                    evidence_url=item.evidence_url,
+                    observed_at=item.observed_at,
+                    confidence=item.confidence,
+                    why_it_matters=item.why_it_matters,
+                    classification=item.classification,
+                )
+            )
+        session.add(
+            OpportunityReport(
+                research_record_id=record_id,
+                summary=report.summary,
+                verified_facts=report.verified_facts,
+                reasonable_observations=report.reasonable_observations,
+                ai_hypotheses=report.ai_hypotheses,
+                unknown_information=report.unknown_information,
+                generated_by=report.generated_by,
+                generated_at=report.generated_at,
+            )
+        )

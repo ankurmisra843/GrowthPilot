@@ -15,6 +15,7 @@ from app.providers.openrouter import OpenRouterProvider
 from app.providers.search import create_search_provider
 from app.services.fetcher import HttpxFetcher
 from app.services.research import ResearchService
+from app.services.scoring import LeadScoringService, ScoringWeights
 
 
 def create_app(
@@ -30,9 +31,14 @@ def create_app(
     engine = create_database_engine(app_settings.database_url)
     session_factory = create_session_factory(engine)
     openrouter_provider = OpenRouterProvider(app_settings)
+    scoring_service = LeadScoringService(
+        session_factory,
+        ScoringWeights.from_settings(app_settings),
+    )
     research_service = ResearchService(
         session_factory,
         fetcher or HttpxFetcher(),
+        scoring_service,
     )
     configured_search_provider = search_provider or create_search_provider(app_settings)
 
@@ -50,6 +56,7 @@ def create_app(
     application.state.session_factory = session_factory
     application.state.openrouter_provider = openrouter_provider
     application.state.research_service = research_service
+    application.state.scoring_service = scoring_service
     application.state.search_provider = configured_search_provider
     application.include_router(router)
     return application

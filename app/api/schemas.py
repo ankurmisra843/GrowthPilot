@@ -33,6 +33,37 @@ class EvidenceResponse(BaseModel):
     confidence: float
 
 
+class OpportunityIndicatorResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    indicator_type: str
+    observation: str
+    evidence_url: str
+    observed_at: datetime
+    confidence: float
+    why_it_matters: str
+    classification: Literal[
+        "verified_fact",
+        "reasonable_observation",
+        "ai_hypothesis",
+        "unknown",
+    ]
+
+
+class OpportunityReportResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    summary: str
+    verified_facts: list[dict[str, object]]
+    reasonable_observations: list[dict[str, object]]
+    ai_hypotheses: list[dict[str, object]]
+    unknown_information: list[dict[str, object]]
+    generated_by: str
+    generated_at: datetime
+
+
 class ResearchProfileResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -58,6 +89,34 @@ class ResearchProfileResponse(BaseModel):
     last_researched_at: datetime
 
 
+class ScoreComponentResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    factor: str
+    points_awarded: int
+    max_points: int
+    qualified: bool
+    explanation: str
+    evidence_field: str | None
+    evidence_url: str | None
+
+
+class LeadScoreResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    status: Literal["scored", "insufficient_research"]
+    base_score: int
+    manual_adjustment: int
+    final_score: int | None
+    explanation: str
+    manual_adjustment_explanation: str | None
+    calculated_at: datetime
+    updated_at: datetime
+    components: list[ScoreComponentResponse] = Field(default_factory=list)
+
+
 class ResearchRecordResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -69,6 +128,11 @@ class ResearchRecordResponse(BaseModel):
     updated_at: datetime
     profile: ResearchProfileResponse | None = None
     evidence: list[EvidenceResponse] = Field(default_factory=list)
+    opportunity_indicators: list[OpportunityIndicatorResponse] = Field(
+        default_factory=list
+    )
+    opportunity_report: OpportunityReportResponse | None = None
+    lead_score: LeadScoreResponse | None = None
 
 
 class ResearchCreateResponse(BaseModel):
@@ -106,3 +170,8 @@ class SearchResultResponse(BaseModel):
 
 class DiscoveryResponse(BaseModel):
     results: list[SearchResultResponse]
+
+
+class ManualScoreAdjustmentRequest(BaseModel):
+    adjustment: int = Field(ge=-100, le=100)
+    explanation: str = Field(min_length=5)

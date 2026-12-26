@@ -66,3 +66,35 @@ def test_missing_facts_remain_unknown() -> None:
     assert profile.currency is None
     assert profile.public_email is None
     assert profile.product_categories == []
+
+
+def test_extracts_phase_three_public_signals() -> None:
+    html = """
+    <html>
+      <head>
+        <meta property="og:locale" content="en_US">
+        <link rel="alternate" hreflang="en-GB">
+        <script src="https://www.googletagmanager.com/gtag/js"></script>
+      </head>
+      <body>
+        <p>Save 20% off today with our special offer.</p>
+        <p>Subscribe and save with a recurring purchase.</p>
+        <p>International shipping and fulfilment are available.</p>
+        <p>Rapid business growth has created an inventory challenge.</p>
+      </body>
+    </html>
+    """
+
+    profile = extract_research_profile(
+        html,
+        "https://example.com/",
+        "example.com",
+    )
+    fields = {item.field_name: item.observed_value for item in profile.evidence}
+
+    assert set(fields["market"].split(", ")) == {"US", "GB"}
+    assert "promotions_visible" in fields
+    assert "subscription_model_visible" in fields
+    assert "advertising_activity" in fields
+    assert "complex_shipping" in fields
+    assert "growth_or_operational_challenge" in fields
