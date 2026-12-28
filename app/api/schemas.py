@@ -117,6 +117,24 @@ class LeadScoreResponse(BaseModel):
     components: list[ScoreComponentResponse] = Field(default_factory=list)
 
 
+class ResearchHistoryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    action: str
+    details: str
+    occurred_at: datetime
+
+
+class ProspectNoteResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    note: str
+    created_at: datetime
+    updated_at: datetime
+
+
 class ResearchRecordResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -133,6 +151,8 @@ class ResearchRecordResponse(BaseModel):
     )
     opportunity_report: OpportunityReportResponse | None = None
     lead_score: LeadScoreResponse | None = None
+    history: list[ResearchHistoryResponse] = Field(default_factory=list)
+    notes: list[ProspectNoteResponse] = Field(default_factory=list)
 
 
 class ResearchCreateResponse(BaseModel):
@@ -175,3 +195,55 @@ class DiscoveryResponse(BaseModel):
 class ManualScoreAdjustmentRequest(BaseModel):
     adjustment: int = Field(ge=-100, le=100)
     explanation: str = Field(min_length=5)
+
+
+class ProspectProfileUpdateRequest(BaseModel):
+    store_name: str | None = None
+    market: str | None = None
+    platform: str | None = None
+    product_categories: list[str] | None = None
+    approximate_catalogue_size: int | None = Field(default=None, ge=0)
+    currency: str | None = None
+    shipping_information: str | None = None
+    returns_information: str | None = None
+    contact_page_url: str | None = None
+    about_page_url: str | None = None
+    public_email: str | None = None
+    social_links: list[str] | None = None
+
+
+class ProspectNoteRequest(BaseModel):
+    note: str = Field(min_length=1)
+
+
+class DashboardSummaryResponse(BaseModel):
+    total_stores: int
+    stores_researched: int
+    shopify_stores: int
+    woocommerce_stores: int
+    other_platforms: int
+    high_potential_prospects: int
+    research_failures: int
+    pending_research: int
+    average_qualification_score: float | None
+
+
+class AIHypothesisResponse(BaseModel):
+    hypothesis: str
+    rationale: str
+    evidence_urls: list[str]
+    confidence: float
+
+
+class AIAnalysisResponse(BaseModel):
+    record_id: int
+    task: str
+    model: str
+    research_summary: str
+    analytics_opportunity_analysis: str
+    research_report: str
+    hypotheses: list[AIHypothesisResponse]
+    unknown_information: list[str]
+    cached: bool
+    created_at: datetime
+    updated_at: datetime

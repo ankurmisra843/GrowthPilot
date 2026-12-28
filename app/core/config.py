@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     openrouter_api_key: SecretStr | None = None
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_model: str = "openai/gpt-4o-mini"
+    openrouter_timeout_seconds: float = Field(default=30.0, gt=0.0, le=120.0)
+    openrouter_max_tokens: int = Field(default=1200, ge=128, le=4096)
 
     search_provider: Literal["disabled", "brave"] = "disabled"
     search_api_key: SecretStr | None = None
@@ -47,6 +49,7 @@ class Settings(BaseSettings):
     score_substantial_catalogue_size: int = Field(default=100, ge=1)
     score_multiple_category_count: int = Field(default=3, ge=1)
     score_multiple_market_count: int = Field(default=2, ge=1)
+    high_potential_threshold: int = Field(default=70, ge=0, le=100)
 
     @field_validator("database_url")
     @classmethod

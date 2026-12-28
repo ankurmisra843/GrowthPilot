@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, String, Text
+from sqlalchemy import JSON, DateTime, Float, ForeignKey, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base
@@ -46,6 +46,18 @@ class ResearchRecord(Base):
     lead_score: Mapped["LeadScore | None"] = relationship(
         back_populates="research_record",
         uselist=False,
+        cascade="all, delete-orphan",
+    )
+    history: Mapped[list["ResearchHistory"]] = relationship(
+        back_populates="research_record",
+        cascade="all, delete-orphan",
+    )
+    notes: Mapped[list["ProspectNote"]] = relationship(
+        back_populates="research_record",
+        cascade="all, delete-orphan",
+    )
+    ai_analysis_cache: Mapped[list["AIAnalysisCache"]] = relationship(
+        back_populates="research_record",
         cascade="all, delete-orphan",
     )
 
@@ -247,3 +259,86 @@ class ScoreComponent(Base):
     )
 
     lead_score: Mapped[LeadScore] = relationship(back_populates="components")
+
+
+class ResearchHistory(Base):
+    """A durable audit entry for research and CRM actions."""
+
+    __tablename__ = "research_history"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    research_record_id: Mapped[int] = mapped_column(
+        ForeignKey("research_records.id", ondelete="CASCADE"),
+        index=True,
+    )
+    action: Mapped[str] = mapped_column(String(64), index=True)
+    details: Mapped[str] = mapped_column(Text)
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        index=True,
+    )
+
+    research_record: Mapped[ResearchRecord] = relationship(back_populates="history")
+
+
+class ProspectNote(Base):
+    """A human-authored prospect note."""
+
+    __tablename__ = "prospect_notes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    research_record_id: Mapped[int] = mapped_column(
+        ForeignKey("research_records.id", ondelete="CASCADE"),
+        index=True,
+    )
+    note: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+    research_record: Mapped[ResearchRecord] = relationship(back_populates="notes")
+
+
+class AIAnalysisCache(Base):
+    """Cached structured output from an opt-in AI analysis."""
+
+    __tablename__ = "ai_analysis_cache"
+    __table_args__ = (
+        UniqueConstraint(
+            "research_record_id",
+            "task",
+            "model",
+            "input_hash",
+            name="uq_ai_analysis_cache_key",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    research_record_id: Mapped[int] = mapped_column(
+        ForeignKey("research_records.id", ondelete="CASCADE"),
+        index=True,
+    )
+    task: Mapped[str] = mapped_column(String(64), index=True)
+    model: Mapped[str] = mapped_column(String(128), index=True)
+    input_hash: Mapped[str] = mapped_column(String(64), index=True)
+    output_json: Mapped[dict[str, object]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+    research_record: Mapped[ResearchRecord] = relationship(
+        back_populates="ai_analysis_cache"
+    )

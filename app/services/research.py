@@ -9,6 +9,7 @@ from app.database.models import (
     LeadScore,
     OpportunityIndicator,
     OpportunityReport,
+    ResearchHistory,
     ResearchProfile,
     ResearchRecord,
 )
@@ -85,6 +86,8 @@ class ResearchService:
                     selectinload(ResearchRecord.lead_score).selectinload(
                         LeadScore.components
                     ),
+                    selectinload(ResearchRecord.history),
+                    selectinload(ResearchRecord.notes),
                 )
             )
             if record:
@@ -108,6 +111,8 @@ class ResearchService:
                     selectinload(ResearchRecord.lead_score).selectinload(
                         LeadScore.components
                     ),
+                    selectinload(ResearchRecord.history),
+                    selectinload(ResearchRecord.notes),
                 )
             )
             if created is None:
@@ -145,6 +150,13 @@ class ResearchService:
             profile.research_status = "pending"
             profile.error_message = None
             profile.last_researched_at = datetime.now(UTC)
+            session.add(
+                ResearchHistory(
+                    research_record_id=record.id,
+                    action="research_started",
+                    details="Public website research was started.",
+                )
+            )
             session.commit()
         self.scoring_service.score_record(record.id)
 
@@ -166,6 +178,12 @@ class ResearchService:
         min_score: int | None = None,
         qualification_status: str = "all",
         sort_score: str = "none",
+        search: str | None = None,
+        platform: str | None = None,
+        country: str | None = None,
+        category: str | None = None,
+        research_status: str = "all",
+        sort_date: str = "discovery_desc",
     ) -> list[ResearchRecord]:
         with self.session_factory() as session:
             records = session.scalars(
@@ -179,9 +197,53 @@ class ResearchService:
                     selectinload(ResearchRecord.lead_score).selectinload(
                         LeadScore.components
                     ),
+                    selectinload(ResearchRecord.history),
+                    selectinload(ResearchRecord.notes),
                 )
             ).all()
             filtered = list(records)
+            if search:
+                needle = search.casefold()
+                filtered = [
+                    record
+                    for record in filtered
+                    if needle in record.canonical_domain.casefold()
+                    or (record.name is not None and needle in record.name.casefold())
+                    or (
+                        record.profile is not None
+                        and record.profile.store_name is not None
+                        and needle in record.profile.store_name.casefold()
+                    )
+                ]
+            if platform and platform != "all":
+                filtered = [
+                    record
+                    for record in filtered
+                    if record.profile is not None
+                    and record.profile.platform.casefold() == platform.casefold()
+                ]
+            if country and country != "all":
+                filtered = [
+                    record
+                    for record in filtered
+                    if record.profile is not None
+                    and record.profile.market is not None
+                    and country.casefold() in record.profile.market.casefold()
+                ]
+            if category and category != "all":
+                filtered = [
+                    record
+                    for record in filtered
+                    if record.profile is not None
+                    and any(
+                        item.casefold() == category.casefold()
+                        for item in record.profile.product_categories
+                    )
+                ]
+            if research_status != "all":
+                filtered = [
+                    record for record in filtered if record.status == research_status
+                ]
             if qualification_status != "all":
                 filtered = [
                     record
@@ -220,6 +282,27 @@ class ResearchService:
                     reverse=sort_score == "desc",
                 )
                 return scored + insufficient
+            if sort_date == "discovery_asc":
+                filtered.sort(key=lambda record: record.created_at)
+            elif sort_date == "research_desc":
+                filtered.sort(
+                    key=lambda record: (
+                        record.profile.last_researched_at
+                        if record.profile is not None
+                        else datetime.min.replace(tzinfo=UTC)
+                    ),
+                    reverse=True,
+                )
+            elif sort_date == "research_asc":
+                filtered.sort(
+                    key=lambda record: (
+                        record.profile.last_researched_at
+                        if record.profile is not None
+                        else datetime.max.replace(tzinfo=UTC)
+                    )
+                )
+            else:
+                filtered.sort(key=lambda record: record.created_at, reverse=True)
             return filtered
 
     def get_record(self, record_id: int) -> ResearchRecord:
@@ -257,6 +340,8 @@ class ResearchService:
                     selectinload(ResearchRecord.lead_score).selectinload(
                         LeadScore.components
                     ),
+                    selectinload(ResearchRecord.history),
+                    selectinload(ResearchRecord.notes),
                 )
             )
             if reloaded is None:
@@ -317,6 +402,8 @@ class ResearchService:
                 selectinload(ResearchRecord.lead_score).selectinload(
                     LeadScore.components
                 ),
+                selectinload(ResearchRecord.history),
+                selectinload(ResearchRecord.notes),
             )
         )
         if record is None:
@@ -333,6 +420,13 @@ class ResearchService:
                 record.profile.research_status = "failed"
                 record.profile.error_message = error_message
                 record.profile.last_researched_at = datetime.now(UTC)
+            session.add(
+                ResearchHistory(
+                    research_record_id=record.id,
+                    action="research_failed",
+                    details=error_message,
+                )
+            )
             session.commit()
             reloaded = session.scalar(
                 select(ResearchRecord)
@@ -343,6 +437,8 @@ class ResearchService:
                     selectinload(ResearchRecord.lead_score).selectinload(
                         LeadScore.components
                     ),
+                    selectinload(ResearchRecord.history),
+                    selectinload(ResearchRecord.notes),
                 )
             )
             if reloaded is None:
@@ -418,6 +514,13 @@ class ResearchService:
             record.status = "complete"
             if extracted.store_name:
                 record.name = extracted.store_name
+            session.add(
+                ResearchHistory(
+                    research_record_id=record.id,
+                    action="research_completed",
+                    details="Public website research completed.",
+                )
+            )
             session.commit()
             self.scoring_service.score_record(record.id)
             session.expire_all()

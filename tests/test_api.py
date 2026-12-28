@@ -15,6 +15,23 @@ class FakeFetcher:
         )
 
 
+class FakeAIProvider:
+    def __init__(self) -> None:
+        self.call_count = 0
+
+    def analyze(self, prompt: str) -> dict[str, object]:
+        self.call_count += 1
+        return {
+            "research_summary": "A Shopify store.",
+            "analytics_opportunity_analysis": "Category reporting may help.",
+            "research_report": (
+                "Potential indicators are not proof of an analytics problem."
+            ),
+            "hypotheses": [],
+            "unknown_information": ["Catalogue size"],
+        }
+
+
 def test_health_endpoint_works_without_ai_key() -> None:
     settings = Settings(
         database_url="sqlite:///:memory:",
@@ -181,3 +198,50 @@ def test_score_filter_and_sort_separate_insufficient_records() -> None:
     assert insufficient.status_code == 200
     assert len(insufficient.json()) == 1
     assert insufficient.json()[0]["lead_score"]["status"] == ("insufficient_research")
+
+
+def test_optional_ai_analysis_is_disabled_without_key() -> None:
+    settings = Settings(
+        database_url="sqlite:///:memory:",
+        openrouter_api_key=None,
+    )
+    app = create_app(settings, fetcher=FakeFetcher())
+
+    with TestClient(app) as client:
+        created = client.post(
+            "/research",
+            json={"url": "https://example.com"},
+        )
+        response = client.post(
+            f"/research/{created.json()['record']['id']}/ai-analysis"
+        )
+
+    assert response.status_code == 503
+
+
+def test_ai_analysis_endpoint_caches_completed_output() -> None:
+    settings = Settings(
+        database_url="sqlite:///:memory:",
+        openrouter_api_key=None,
+    )
+    provider = FakeAIProvider()
+    app = create_app(
+        settings,
+        fetcher=FakeFetcher(),
+        ai_provider=provider,
+    )
+
+    with TestClient(app) as client:
+        created = client.post(
+            "/research",
+            json={"url": "https://example.com"},
+        )
+        record_id = created.json()["record"]["id"]
+        first = client.post(f"/research/{record_id}/ai-analysis")
+        second = client.post(f"/research/{record_id}/ai-analysis")
+
+    assert first.status_code == 200
+    assert first.json()["cached"] is False
+    assert second.status_code == 200
+    assert second.json()["cached"] is True
+    assert provider.call_count == 1

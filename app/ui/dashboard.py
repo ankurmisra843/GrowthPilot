@@ -12,9 +12,10 @@ def _api_request(
     method: str,
     path: str,
     payload: dict[str, object] | None = None,
+    timeout: float = 5.0
 ) -> tuple[dict[str, object] | list[object] | None, str | None]:
     try:
-        with httpx.Client(timeout=5.0) as client:
+        with httpx.Client(timeout=timeout) as client:
             response = client.request(
                 method,
                 f"{settings.api_base_url}{path}",
@@ -51,6 +52,29 @@ def render_dashboard() -> None:
     elif isinstance(health, dict):
         st.success(f"API: {health['status']} | Database: {health['database']}")
 
+    summary, summary_error = _api_request(settings, "GET", "/crm/summary")
+    if summary_error:
+        st.warning(summary_error)
+    elif isinstance(summary, dict):
+        metric_columns = st.columns(4)
+        metrics = [
+            ("Total stores", summary["total_stores"]),
+            ("Researched", summary["stores_researched"]),
+            ("Shopify", summary["shopify_stores"]),
+            ("WooCommerce", summary["woocommerce_stores"]),
+            ("Other platforms", summary["other_platforms"]),
+            ("High potential", summary["high_potential_prospects"]),
+            ("Failures", summary["research_failures"]),
+            ("Pending", summary["pending_research"]),
+        ]
+        for index, (label, value) in enumerate(metrics):
+            metric_columns[index % 4].metric(label, value)
+        average = summary["average_qualification_score"]
+        st.caption(
+            "Average qualification score: "
+            + (f"{average:.1f}" if average is not None else "Insufficient")
+        )
+
     provider = OpenRouterProvider(settings)
     st.caption(
         f"Environment: {settings.app_env} | "
@@ -64,6 +88,8 @@ def render_dashboard() -> None:
         records_tab,
         opportunity_tab,
         scores_tab,
+        crm_tab,
+        ai_tab,
     ) = st.tabs(
         [
             "Add store",
@@ -72,6 +98,8 @@ def render_dashboard() -> None:
             "Research records",
             "Opportunity report",
             "Lead scores",
+            "CRM",
+            "AI analysis",
         ]
     )
 
@@ -381,3 +409,322 @@ def render_dashboard() -> None:
                         elif isinstance(result, dict):
                             st.success(f"Final score: {result['final_score']}")
                             st.rerun()
+
+    with crm_tab:
+        st.subheader("Prospect CRM")
+        all_records, all_error = _api_request(settings, "GET", "/research")
+        if all_error:
+            st.error(all_error)
+        elif isinstance(all_records, list):
+            platforms = ["all"] + sorted(
+                {
+                    record["profile"]["platform"]
+                    for record in all_records
+                    if record.get("profile")
+                }
+            )
+            countries = ["all"] + sorted(
+                {
+                    record["profile"]["market"]
+                    for record in all_records
+                    if record.get("profile") and record["profile"].get("market")
+                }
+            )
+            categories = ["all"] + sorted(
+                {
+                    category
+                    for record in all_records
+                    if record.get("profile")
+                    for category in record["profile"].get(
+                        "product_categories",
+                        [],
+                    )
+                }
+            )
+
+            filter_columns = st.columns(4)
+            search = filter_columns[0].text_input("Search name/domain")
+            platform = filter_columns[1].selectbox("Platform", platforms)
+            country = filter_columns[2].selectbox("Country", countries)
+            category = filter_columns[3].selectbox("Category", categories)
+            filter_columns = st.columns(4)
+            research_status = filter_columns[0].selectbox(
+                "Research status",
+                ["all", "pending", "complete", "failed"],
+            )
+            score_filter = filter_columns[1].number_input(
+                "Minimum score",
+                min_value=0,
+                max_value=100,
+                value=0,
+            )
+            sort_date = filter_columns[2].selectbox(
+                "Sort date",
+                [
+                    "discovery_desc",
+                    "discovery_asc",
+                    "research_desc",
+                    "research_asc",
+                ],
+            )
+            sort_score = filter_columns[3].selectbox(
+                "Sort score",
+                ["none", "desc", "asc"],
+            )
+
+            query = {
+                "research_status": research_status,
+                "sort_date": sort_date,
+                "sort_score": sort_score,
+            }
+            if search:
+                query["search"] = search
+            if platform != "all":
+                query["platform"] = platform
+            if country != "all":
+                query["country"] = country
+            if category != "all":
+                query["category"] = category
+            if score_filter > 0:
+                query["min_score"] = score_filter
+
+            records, records_error = _api_request(
+                settings,
+                "GET",
+                "/research?" + str(httpx.QueryParams(query)),
+            )
+            if records_error:
+                st.error(records_error)
+            elif isinstance(records, list):
+                rows = []
+                for record in records:
+                    profile = record.get("profile") or {}
+                    score = record.get("lead_score") or {}
+                    rows.append(
+                        {
+                            "ID": record["id"],
+                            "Name": record["name"] or "Unknown",
+                            "Domain": record["canonical_domain"],
+                            "Platform": profile.get("platform", "Unknown"),
+                            "Country": profile.get("market") or "Unknown",
+                            "Status": record["status"],
+                            "Score": score.get("final_score", "Insufficient"),
+                            "Discovered": record["created_at"],
+                            "Researched": profile.get("last_researched_at"),
+                        }
+                    )
+                st.dataframe(pd.DataFrame(rows), use_container_width=True)
+
+                try:
+                    csv_response = httpx.get(
+                        f"{settings.api_base_url}/research/export",
+                        timeout=5.0,
+                    )
+                    csv_response.raise_for_status()
+                    st.download_button(
+                        "Export prospects to CSV",
+                        csv_response.content,
+                        file_name="growthpilot-prospects.csv",
+                        mime="text/csv",
+                    )
+                except httpx.RequestError as exc:
+                    st.warning(f"CSV export unavailable: {exc}")
+
+                record_ids = [record["id"] for record in records]
+                if record_ids:
+                    selected_id = st.selectbox(
+                        "Prospect",
+                        record_ids,
+                        key="crm_record",
+                    )
+                    selected = next(
+                        record for record in records if record["id"] == selected_id
+                    )
+                    profile = selected.get("profile") or {}
+
+                    st.markdown("### Prospect detail")
+                    detail_columns = st.columns(2)
+                    detail_columns[0].write(
+                        f"**Store:** {selected['name'] or 'Unknown'}"
+                    )
+                    detail_columns[0].write(
+                        f"**Domain:** {selected['canonical_domain']}"
+                    )
+                    detail_columns[0].write(
+                        f"**Platform:** {profile.get('platform', 'Unknown')}"
+                    )
+                    detail_columns[0].write(
+                        f"**Market:** {profile.get('market') or 'Unknown'}"
+                    )
+                    detail_columns[1].write(f"**Status:** {selected['status']}")
+                    detail_columns[1].write(
+                        f"**Categories:** "
+                        f"{', '.join(profile.get('product_categories', []))}"
+                    )
+                    detail_columns[1].write(
+                        f"**Catalogue:** "
+                        f"{profile.get('approximate_catalogue_size') or 'Unknown'}"
+                    )
+                    detail_columns[1].write(
+                        f"**Public email:** {profile.get('public_email') or 'Unknown'}"
+                    )
+
+                    if selected.get("opportunity_report"):
+                        st.markdown("**Analytics opportunity**")
+                        st.write(selected["opportunity_report"]["summary"])
+                    if selected.get("lead_score"):
+                        st.markdown("**Lead score**")
+                        st.write(selected["lead_score"]["explanation"])
+                        st.dataframe(
+                            pd.DataFrame(selected["lead_score"]["components"]),
+                            use_container_width=True,
+                        )
+                    if selected.get("evidence"):
+                        st.markdown("**Evidence**")
+                        st.dataframe(
+                            pd.DataFrame(selected["evidence"]),
+                            use_container_width=True,
+                        )
+
+                    with st.expander("Edit research information"):
+                        with st.form("edit_prospect"):
+                            edit_name = st.text_input(
+                                "Store name",
+                                value=profile.get("store_name") or "",
+                            )
+                            edit_market = st.text_input(
+                                "Country/market",
+                                value=profile.get("market") or "",
+                            )
+                            edit_platform = st.text_input(
+                                "Platform",
+                                value=profile.get("platform") or "unknown",
+                            )
+                            edit_categories = st.text_input(
+                                "Categories (comma separated)",
+                                value=", ".join(profile.get("product_categories", [])),
+                            )
+                            edit_email = st.text_input(
+                                "Public email",
+                                value=profile.get("public_email") or "",
+                            )
+                            save = st.form_submit_button("Save changes")
+                        if save:
+                            payload = {
+                                "store_name": edit_name or None,
+                                "market": edit_market or None,
+                                "platform": edit_platform or "unknown",
+                                "product_categories": [
+                                    item.strip()
+                                    for item in edit_categories.split(",")
+                                    if item.strip()
+                                ],
+                                "public_email": edit_email or None,
+                            }
+                            result, edit_error = _api_request(
+                                settings,
+                                "PATCH",
+                                f"/research/{selected_id}",
+                                payload,
+                            )
+                            if edit_error:
+                                st.error(edit_error)
+                            elif isinstance(result, dict):
+                                st.success("Research information updated.")
+                                st.rerun()
+
+                    with st.expander("Notes"):
+                        note_text = st.text_area("Add note")
+                        if st.button("Add note"):
+                            result, note_error = _api_request(
+                                settings,
+                                "POST",
+                                f"/research/{selected_id}/notes",
+                                {"note": note_text},
+                            )
+                            if note_error:
+                                st.error(note_error)
+                            elif isinstance(result, dict):
+                                st.success("Note added.")
+                                st.rerun()
+                        if selected.get("notes"):
+                            st.dataframe(
+                                pd.DataFrame(selected["notes"]),
+                                use_container_width=True,
+                            )
+
+                    with st.expander("Research history"):
+                        if selected.get("history"):
+                            st.dataframe(
+                                pd.DataFrame(selected["history"]),
+                                use_container_width=True,
+                            )
+                        else:
+                            st.caption("No research history recorded.")
+
+                    confirm_delete = st.checkbox(
+                        "Confirm deletion",
+                        key=f"delete_{selected_id}",
+                    )
+                    if confirm_delete and st.button("Delete prospect"):
+                        _, delete_error = _api_request(
+                            settings,
+                            "DELETE",
+                            f"/research/{selected_id}",
+                        )
+                        if delete_error:
+                            st.error(delete_error)
+                        else:
+                            st.success("Prospect deleted.")
+                            st.rerun()
+
+    with ai_tab:
+        st.subheader("Optional AI research enhancement")
+        st.caption("AI is opt-in and never changes deterministic extraction or scores.")
+        records, api_error = _api_request(settings, "GET", "/research")
+        if api_error:
+            st.error(api_error)
+        elif isinstance(records, list):
+            complete_records = [
+                record for record in records if record["status"] == "complete"
+            ]
+            if not complete_records:
+                st.info("Complete a research record before running AI analysis.")
+            else:
+                selected_id = st.selectbox(
+                    "Research record",
+                    [record["id"] for record in complete_records],
+                    key="ai_record",
+                )
+                force_refresh = st.checkbox(
+                    "Force a new OpenRouter call",
+                    value=False,
+                )
+                if st.button("Run AI analysis"):
+                    refresh_query = "?force_refresh=true" if force_refresh else ""
+                    result, ai_error = _api_request(
+                        settings,
+                        "POST",
+                        f"/research/{selected_id}/ai-analysis{refresh_query}",
+                        timeout=settings.openrouter_timeout_seconds + 5.0,
+                    )
+                    if ai_error:
+                        st.error(ai_error)
+                    elif isinstance(result, dict):
+                        st.success(
+                            f"AI analysis ready "
+                            f"(cached: {'yes' if result['cached'] else 'no'})"
+                        )
+                        st.markdown("**Research summary**")
+                        st.write(result["research_summary"])
+                        st.markdown("**Analytics opportunity analysis**")
+                        st.write(result["analytics_opportunity_analysis"])
+                        st.markdown("**Research report**")
+                        st.write(result["research_report"])
+                        st.markdown("**AI hypotheses**")
+                        if result["hypotheses"]:
+                            st.json(result["hypotheses"])
+                        else:
+                            st.caption("No AI hypotheses were generated.")
+                        st.markdown("**Unknown information**")
+                        st.json(result["unknown_information"])
